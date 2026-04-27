@@ -54,7 +54,9 @@ export default function HomeScreen() {
   const [customLabels, setCustomLabels] = useState<string[]>([]);
   const [labelForm, setLabelForm] = useState({ name: "" });
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
-  
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ProductStatus | "ALL">("ALL");
+
   const [form, setForm] = useState({
   title: "",
   description: "",
@@ -71,6 +73,7 @@ export default function HomeScreen() {
     description: "",
     category: "",
     sourceUrl: "",
+    imageUris: [] as string[],
     sellPrice: "",
     buyPrice: "",
     currency: "EUR",
@@ -146,6 +149,30 @@ export default function HomeScreen() {
       watch: products.filter((product) => product.status === "WATCH").length,
     };
   }, [products]);
+
+  const filteredProducts = useMemo(() => {
+    const normalizedSearchQuery = searchQuery.trim().toLowerCase();
+
+    return products.filter((product) => {
+      const matchesStatus =
+        statusFilter === "ALL" ? true : product.status === statusFilter;
+
+      const searchableText = [
+        product.title,
+        product.category ?? "",
+        product.description ?? "",
+        product.sourceUrl ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      const matchesSearch = normalizedSearchQuery
+        ? searchableText.includes(normalizedSearchQuery)
+        : true;
+
+      return matchesStatus && matchesSearch;
+    });
+  }, [products, searchQuery, statusFilter]);
 
   function ensureDefaultGroup() {
     const existingGroups = loadGroupsFromDatabase();
@@ -285,6 +312,7 @@ export default function HomeScreen() {
       description: product.description ?? "",
       category: product.category ?? "",
       sourceUrl: product.sourceUrl ?? "",
+      imageUris: product.imageUris,
       sellPrice:
         typeof product.sellPrice === "number" ? String(product.sellPrice) : "",
       buyPrice:
@@ -301,6 +329,7 @@ export default function HomeScreen() {
       description: "",
       category: "",
       sourceUrl: "",
+      imageUris: [],
       sellPrice: "",
       buyPrice: "",
       currency: currentGroup?.defaultCurrency ?? "EUR",
@@ -313,6 +342,7 @@ export default function HomeScreen() {
       description: editForm.description.trim() || undefined,
       category: editForm.category.trim() || undefined,
       sourceUrl: editForm.sourceUrl.trim() || undefined,
+      imageUris: editForm.imageUris,
       sellPrice: editForm.sellPrice ? Number(editForm.sellPrice) : undefined,
       buyPrice: editForm.buyPrice ? Number(editForm.buyPrice) : undefined,
       currency:
@@ -334,6 +364,7 @@ export default function HomeScreen() {
           description = ?,
           category = ?,
           sourceUrl = ?,
+          imageUris = ?,
           sellPrice = ?,
           buyPrice = ?,
           currency = ?
@@ -344,6 +375,7 @@ export default function HomeScreen() {
         updatedProductData.description ?? null,
         updatedProductData.category ?? null,
         updatedProductData.sourceUrl ?? null,
+        JSON.stringify(updatedProductData.imageUris),
         updatedProductData.sellPrice ?? null,
         updatedProductData.buyPrice ?? null,
         updatedProductData.currency,
@@ -366,6 +398,44 @@ export default function HomeScreen() {
   }
 
 
+  async function pickEditImages() {
+    if (editForm.imageUris.length >= 4) {
+      alert("Du kannst maximal 4 Bilder pro Produkt hinzufügen.");
+      return;
+    }
+
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+    if (!permission.granted) {
+      alert("Zugriff auf Fotos wurde verweigert.");
+      return;
+    }
+
+    const remainingSlots = 4 - editForm.imageUris.length;
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsMultipleSelection: true,
+      selectionLimit: remainingSlots,
+      quality: 0.8,
+    });
+
+    if (result.canceled) return;
+
+    const selectedUris = result.assets.map((asset) => asset.uri).filter(Boolean);
+
+    setEditForm((current) => ({
+      ...current,
+      imageUris: [...current.imageUris, ...selectedUris].slice(0, 4),
+    }));
+  }
+
+  function removeEditImage(imageUri: string) {
+    setEditForm((current) => ({
+      ...current,
+      imageUris: current.imageUris.filter((uri) => uri !== imageUri),
+    }));
+  }
 
   function loadProductsFromDatabase(groupId?: string) {
     const activeGroupId = groupId ?? currentGroup?.id;
@@ -890,9 +960,61 @@ export default function HomeScreen() {
         </Pressable>
       </View>
 
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>Produkte filtern</Text>
+
+        <TextInput
+          style={styles.input}
+          placeholder="Suche nach Name, Kategorie, Beschreibung oder Link"
+          placeholderTextColor="#64748b"
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          autoCapitalize="none"
+        />
+
+        <Text style={styles.smallLabel}>Status</Text>
+        <View style={styles.pillWrap}>
+          <Pressable
+            style={[styles.pill, statusFilter === "ALL" && styles.pillActive]}
+            onPress={() => setStatusFilter("ALL")}
+          >
+            <Text
+              style={[
+                styles.pillText,
+                statusFilter === "ALL" && styles.pillTextActive,
+              ]}
+            >
+              Alle
+            </Text>
+          </Pressable>
+
+          {(Object.keys(statusLabels) as ProductStatus[]).map((status) => (
+            <Pressable
+              key={status}
+              style={[
+                styles.pill,
+                statusFilter === status && styles.pillActive,
+              ]}
+              onPress={() => setStatusFilter(status)}
+            >
+              <Text
+                style={[
+                  styles.pillText,
+                  statusFilter === status && styles.pillTextActive,
+                ]}
+              >
+                {statusLabels[status]}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+
       <View style={styles.listHeader}>
         <Text style={styles.sectionTitle}>Produkte</Text>
-        <Text style={styles.muted}>{products.length} Einträge</Text>
+        <Text style={styles.muted}>
+          {filteredProducts.length} von {products.length} Einträgen
+        </Text>
       </View>
 
       {products.length === 0 ? (
@@ -901,8 +1023,14 @@ export default function HomeScreen() {
             Noch keine Produkte. Lege dein erstes Produkt oben an.
           </Text>
         </View>
+      ) : filteredProducts.length === 0 ? (
+        <View style={styles.emptyCard}>
+          <Text style={styles.emptyText}>
+            Keine Produkte passen zu deinen Filtern.
+          </Text>
+        </View>
       ) : (
-        products.map((product) => {
+        filteredProducts.map((product) => {
           const isExpanded = expandedProductIds.includes(product.id);
 
           return (
@@ -1009,6 +1137,34 @@ export default function HomeScreen() {
                         onChangeText={(sourceUrl) => setEditForm({ ...editForm, sourceUrl })}
                         autoCapitalize="none"
                       />
+
+                      <Text style={styles.fieldLabel}>Bilder</Text>
+
+                      <Pressable style={styles.imagePickerButton} onPress={pickEditImages}>
+                        <Text style={styles.imagePickerButtonText}>
+                          {editForm.imageUris.length > 0
+                            ? `Bilder hinzufügen (${editForm.imageUris.length}/4)`
+                            : "Bilder auswählen"}
+                        </Text>
+                      </Pressable>
+
+                      {editForm.imageUris.length > 0 ? (
+                        <View style={styles.imageGrid}>
+                          {editForm.imageUris.map((imageUri) => (
+                            <View key={imageUri} style={styles.imageGridItem}>
+                              <Image source={{ uri: imageUri }} style={styles.gridImage} />
+                              <Pressable
+                                style={styles.removeImageButton}
+                                onPress={() => removeEditImage(imageUri)}
+                              >
+                                <Text style={styles.removeImageButtonText}>×</Text>
+                              </Pressable>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
+
+                      <Text style={styles.fieldLabel}>Preise</Text>
 
                       <View style={styles.row}>
                         <TextInput
@@ -1236,6 +1392,13 @@ const styles = StyleSheet.create({
   },
   currencyInput: {
     width: 84,
+  },
+  fieldLabel: {
+    color: "#cbd5e1",
+    fontSize: 13,
+    fontWeight: "800",
+    marginBottom: 6,
+    marginTop: 4,
   },
   smallLabel: {
     color: "#94a3b8",
@@ -1498,25 +1661,25 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   editBox: {
-  backgroundColor: "#0f172a",
-  borderRadius: 18,
-  padding: 14,
-  marginBottom: 14,
-},
-editActions: {
-  gap: 10,
-},
-cancelButton: {
-  backgroundColor: "#1e293b",
-  borderRadius: 16,
-  paddingVertical: 15,
-  alignItems: "center",
-  borderWidth: 1,
-  borderColor: "#334155",
-},
-cancelButtonText: {
-  color: "#cbd5e1",
-  fontSize: 16,
-  fontWeight: "800",
-},
+    backgroundColor: "#0f172a",
+    borderRadius: 18,
+    padding: 14,
+    marginBottom: 14,
+  },
+  editActions: {
+    gap: 10,
+  },
+  cancelButton: {
+    backgroundColor: "#1e293b",
+    borderRadius: 16,
+    paddingVertical: 15,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "#334155",
+  },
+  cancelButtonText: {
+    color: "#cbd5e1",
+    fontSize: 16,
+    fontWeight: "800",
+  },
 });
