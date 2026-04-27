@@ -31,6 +31,10 @@ const defaultLabels = [
   "Beobachten",
 ];
 
+function normalizeLabel(label: string) {
+  return label.trim().replace(/ +/g, " ");
+}
+
 const db = SQLite.openDatabaseSync("produktscout.db");
 
 function createId() {
@@ -44,17 +48,37 @@ function createInviteCode() {
 export default function HomeScreen() {
   const [products, setProducts] = useState<Product[]>([]);
   const [currentGroup, setCurrentGroup] = useState<ProductGroup | null>(null);
+  const [groups, setGroups] = useState<ProductGroup[]>([]);
   const [selectedStatus, setSelectedStatus] = useState<ProductStatus>("NEW");
-
+  const [expandedProductIds, setExpandedProductIds] = useState<string[]>([]);
+  const [customLabels, setCustomLabels] = useState<string[]>([]);
+  const [labelForm, setLabelForm] = useState({ name: "" });
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  
   const [form, setForm] = useState({
+  title: "",
+  description: "",
+  category: "",
+  sourceUrl: "",
+  imageUris: [] as string[],
+  sellPrice: "",
+  buyPrice: "",
+  currency: "EUR",
+});
+
+  const [editForm, setEditForm] = useState({
     title: "",
     description: "",
     category: "",
     sourceUrl: "",
-    imageUris: [] as string[],
     sellPrice: "",
     buyPrice: "",
     currency: "EUR",
+  });
+
+  const [groupForm, setGroupForm] = useState({
+    name: "",
+    defaultCurrency: "EUR",
   });
 
   useEffect(() => {
@@ -82,6 +106,15 @@ export default function HomeScreen() {
         name TEXT NOT NULL,
         defaultCurrency TEXT NOT NULL,
         inviteCode TEXT NOT NULL,
+        createdAt TEXT NOT NULL
+      );
+    `);
+
+    db.execSync(`
+      CREATE TABLE IF NOT EXISTS group_labels (
+        id TEXT PRIMARY KEY NOT NULL,
+        groupId TEXT NOT NULL,
+        name TEXT NOT NULL,
         createdAt TEXT NOT NULL
       );
     `);
@@ -115,9 +148,7 @@ export default function HomeScreen() {
   }, [products]);
 
   function ensureDefaultGroup() {
-    const existingGroups = db.getAllSync(
-      "SELECT * FROM groups ORDER BY createdAt ASC LIMIT 1"
-    ) as any[];
+    const existingGroups = loadGroupsFromDatabase();
 
     let group: ProductGroup;
 
@@ -158,6 +189,8 @@ export default function HomeScreen() {
           group.createdAt,
         ]
       );
+
+      setGroups([group]);
     }
 
     db.runSync("UPDATE products SET groupId = ? WHERE groupId IS NULL;", [
@@ -169,8 +202,170 @@ export default function HomeScreen() {
       ...current,
       currency: group.defaultCurrency,
     }));
+    loadCustomLabelsFromDatabase(group.id);
     loadProductsFromDatabase(group.id);
   }
+
+  function createGroup() {
+    const groupName = groupForm.name.trim();
+    const defaultCurrency =
+      groupForm.defaultCurrency.trim().toUpperCase() || "EUR";
+
+    if (!groupName) {
+      alert("Bitte gib einen Gruppennamen ein.");
+      return;
+    }
+
+    try {
+      const group: ProductGroup = {
+        id: createId(),
+        name: groupName,
+        defaultCurrency,
+        inviteCode: createInviteCode(),
+        createdAt: new Date().toISOString(),
+      };
+
+      db.runSync(
+        `
+          INSERT INTO groups (
+            id,
+            name,
+            defaultCurrency,
+            inviteCode,
+            createdAt
+          ) VALUES (?, ?, ?, ?, ?);
+        `,
+        [
+          group.id,
+          group.name,
+          group.defaultCurrency,
+          group.inviteCode,
+          group.createdAt,
+        ]
+      );
+
+      loadGroupsFromDatabase();
+      setCurrentGroup(group);
+      setProducts([]);
+      setCustomLabels([]);
+
+      setForm((current) => ({
+        ...current,
+        currency: group.defaultCurrency,
+      }));
+
+      setGroupForm({
+        name: "",
+        defaultCurrency: "EUR",
+      });
+
+      loadCustomLabelsFromDatabase(group.id);
+      loadProductsFromDatabase(group.id);
+
+      alert(`Gruppe erstellt: ${group.name}`);
+    } catch (error) {
+      console.error("Gruppe konnte nicht erstellt werden:", error);
+      alert("Gruppe konnte nicht erstellt werden. Siehe Terminal-Konsole.");
+    }
+  }
+
+  function toggleProductExpanded(productId: string) {
+    setExpandedProductIds((current) =>
+      current.includes(productId)
+        ? current.filter((id) => id !== productId)
+        : [...current, productId]
+    );
+  }
+
+  function startEditingProduct(product: Product) {
+    setEditingProductId(product.id);
+
+    setEditForm({
+      title: product.title,
+      description: product.description ?? "",
+      category: product.category ?? "",
+      sourceUrl: product.sourceUrl ?? "",
+      sellPrice:
+        typeof product.sellPrice === "number" ? String(product.sellPrice) : "",
+      buyPrice:
+        typeof product.buyPrice === "number" ? String(product.buyPrice) : "",
+      currency: product.currency,
+    });
+  }
+
+  function cancelEditingProduct() {
+    setEditingProductId(null);
+
+    setEditForm({
+      title: "",
+      description: "",
+      category: "",
+      sourceUrl: "",
+      sellPrice: "",
+      buyPrice: "",
+      currency: currentGroup?.defaultCurrency ?? "EUR",
+    });
+  }
+
+  function saveEditedProduct(productId: string) {
+    const updatedProductData = {
+      title: editForm.title.trim(),
+      description: editForm.description.trim() || undefined,
+      category: editForm.category.trim() || undefined,
+      sourceUrl: editForm.sourceUrl.trim() || undefined,
+      sellPrice: editForm.sellPrice ? Number(editForm.sellPrice) : undefined,
+      buyPrice: editForm.buyPrice ? Number(editForm.buyPrice) : undefined,
+      currency:
+        editForm.currency.trim().toUpperCase() ||
+        currentGroup?.defaultCurrency ||
+        "EUR",
+    };
+
+    if (!updatedProductData.title) {
+      alert("Der Produkttitel darf nicht leer sein.");
+      return;
+    }
+
+    db.runSync(
+      `
+        UPDATE products
+        SET
+          title = ?,
+          description = ?,
+          category = ?,
+          sourceUrl = ?,
+          sellPrice = ?,
+          buyPrice = ?,
+          currency = ?
+        WHERE id = ?;
+      `,
+      [
+        updatedProductData.title,
+        updatedProductData.description ?? null,
+        updatedProductData.category ?? null,
+        updatedProductData.sourceUrl ?? null,
+        updatedProductData.sellPrice ?? null,
+        updatedProductData.buyPrice ?? null,
+        updatedProductData.currency,
+        productId,
+      ]
+    );
+
+    setProducts((current) =>
+      current.map((product) =>
+        product.id === productId
+          ? {
+              ...product,
+              ...updatedProductData,
+            }
+          : product
+      )
+    );
+
+    cancelEditingProduct();
+  }
+
+
 
   function loadProductsFromDatabase(groupId?: string) {
     const activeGroupId = groupId ?? currentGroup?.id;
@@ -199,6 +394,113 @@ export default function HomeScreen() {
     }));
 
     setProducts(loadedProducts);
+  }
+
+  function switchGroup(group: ProductGroup) {
+    setCurrentGroup(group);
+    setForm((current) => ({
+      ...current,
+      currency: group.defaultCurrency,
+    }));
+    loadCustomLabelsFromDatabase(group.id);
+    loadProductsFromDatabase(group.id);
+  }
+
+  function loadCustomLabelsFromDatabase(groupId?: string) {
+    const activeGroupId = groupId ?? currentGroup?.id;
+
+    if (!activeGroupId) return;
+
+    const rows = db.getAllSync(
+      "SELECT * FROM group_labels WHERE groupId = ? ORDER BY createdAt ASC",
+      [activeGroupId]
+    ) as any[];
+
+    setCustomLabels(rows.map((row) => row.name));
+  }
+
+  function createCustomLabel() {
+    if (!currentGroup) return;
+
+    const labelName = normalizeLabel(labelForm.name);
+
+    if (!labelName) {
+      alert("Bitte gib einen Labelnamen ein.");
+      return;
+    }
+
+    const existingLabels = [...defaultLabels, ...customLabels].map((label) =>
+      label.toLowerCase()
+    );
+
+    if (existingLabels.includes(labelName.toLowerCase())) {
+      alert("Dieses Label existiert bereits.");
+      return;
+    }
+
+    db.runSync(
+      `
+        INSERT INTO group_labels (
+          id,
+          groupId,
+          name,
+          createdAt
+        ) VALUES (?, ?, ?, ?);
+      `,
+      [createId(), currentGroup.id, labelName, new Date().toISOString()]
+    );
+
+    setCustomLabels((current) => [...current, labelName]);
+    setLabelForm({ name: "" });
+  }
+
+  function deleteCustomLabel(labelName: string) {
+    if (!currentGroup) return;
+
+    db.runSync("DELETE FROM group_labels WHERE groupId = ? AND name = ?;", [
+      currentGroup.id,
+      labelName,
+    ]);
+
+    setCustomLabels((current) => current.filter((label) => label !== labelName));
+
+    setProducts((current) =>
+      current.map((product) => {
+        if (!product.labels.includes(labelName)) return product;
+
+        const updatedLabels = product.labels.filter((label) => label !== labelName);
+
+        db.runSync("UPDATE products SET labels = ? WHERE id = ?;", [
+          JSON.stringify(updatedLabels),
+          product.id,
+        ]);
+
+        return {
+          ...product,
+          labels: updatedLabels,
+        };
+      })
+    );
+  }
+
+  const allLabels = [...defaultLabels, ...customLabels];
+
+  function loadGroupsFromDatabase() {
+    const rows = db.getAllSync(
+      "SELECT * FROM groups ORDER BY createdAt ASC"
+    ) as any[];
+
+    const loadedGroups: ProductGroup[] = rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      defaultCurrency: row.defaultCurrency,
+      inviteCode: row.inviteCode,
+      createdAt: row.createdAt,
+    }));
+
+    setGroups(loadedGroups);
+
+    return loadedGroups;
   }
 
   async function pickImages() {
@@ -254,7 +556,7 @@ export default function HomeScreen() {
       imageUris: form.imageUris,
       sellPrice: form.sellPrice ? Number(form.sellPrice) : undefined,
       buyPrice: form.buyPrice ? Number(form.buyPrice) : undefined,
-      currency: form.currency.trim() || currentGroup.defaultCurrency,
+      currency: form.currency.trim().toUpperCase() || currentGroup.defaultCurrency,
       status: selectedStatus,
       labels: [],
       createdAt: new Date().toISOString(),
@@ -372,6 +674,95 @@ export default function HomeScreen() {
           </Text>
         </View>
       ) : null}
+
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>Gruppen</Text>
+
+        <View style={styles.pillWrap}>
+          {groups.map((group) => (
+            <Pressable
+              key={group.id}
+              style={[
+                styles.pill,
+                currentGroup?.id === group.id && styles.pillActive,
+              ]}
+              onPress={() => switchGroup(group)}
+            >
+              <Text
+                style={[
+                  styles.pillText,
+                  currentGroup?.id === group.id && styles.pillTextActive,
+                ]}
+              >
+                {group.name}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <Text style={styles.smallLabel}>Neue Gruppe</Text>
+
+        <TextInput
+          style={styles.input}
+          placeholder="Gruppenname"
+          placeholderTextColor="#64748b"
+          value={groupForm.name}
+          onChangeText={(name) => setGroupForm({ ...groupForm, name })}
+        />
+
+        <TextInput
+          style={styles.input}
+          placeholder="Standardwährung, z. B. EUR"
+          placeholderTextColor="#64748b"
+          value={groupForm.defaultCurrency}
+          onChangeText={(defaultCurrency) =>
+            setGroupForm({
+              ...groupForm,
+              defaultCurrency: defaultCurrency.toUpperCase(),
+            })
+          }
+          autoCapitalize="characters"
+        />
+
+        <Pressable style={styles.secondaryButton} onPress={createGroup}>
+          <Text style={styles.secondaryButtonText}>Gruppe erstellen</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>Labels</Text>
+
+        <View style={styles.pillWrap}>
+          {allLabels.map((label) => {
+            const isCustomLabel = customLabels.includes(label);
+
+            return (
+              <View key={label} style={styles.labelManageItem}>
+                <Text style={styles.labelManageText}>{label}</Text>
+                {isCustomLabel ? (
+                  <Pressable onPress={() => deleteCustomLabel(label)}>
+                    <Text style={styles.labelDeleteText}>×</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+
+        <Text style={styles.smallLabel}>Eigenes Label hinzufügen</Text>
+
+        <TextInput
+          style={styles.input}
+          placeholder="z. B. Sample bestellen"
+          placeholderTextColor="#64748b"
+          value={labelForm.name}
+          onChangeText={(name) => setLabelForm({ name })}
+        />
+
+        <Pressable style={styles.secondaryButton} onPress={createCustomLabel}>
+          <Text style={styles.secondaryButtonText}>Label hinzufügen</Text>
+        </Pressable>
+      </View>
 
       <View style={styles.statsGrid}>
         <StatCard label="Alle" value={stats.total} />
@@ -511,101 +902,237 @@ export default function HomeScreen() {
           </Text>
         </View>
       ) : (
-        products.map((product) => (
-          <View key={product.id} style={styles.productCard}>
-            {product.imageUris.length > 0 ? (
-              <View style={styles.imageGrid}>
-                {product.imageUris.map((imageUri) => (
-                  <Image
-                    key={imageUri}
-                    source={{ uri: imageUri }}
-                    style={styles.gridImage}
-                  />
-                ))}
-              </View>
-            ) : null}
+        products.map((product) => {
+          const isExpanded = expandedProductIds.includes(product.id);
 
-            <View style={styles.productHeader}>
-              <View style={styles.flex}>
-                <Text style={styles.productTitle}>{product.title}</Text>
-                <Text style={styles.muted}>
-                  {product.category || "Keine Kategorie"} ·{" "}
-                  {statusLabels[product.status]}
+          return (
+            <View key={product.id} style={styles.productCard}>
+              <View style={styles.productHeader}>
+                <View style={styles.flex}>
+                  <Text style={styles.productTitle}>{product.title}</Text>
+                  <Text style={styles.muted}>
+                    {product.category || "Keine Kategorie"} ·{" "}
+                    {statusLabels[product.status]}
+                  </Text>
+                </View>
+
+                <Pressable onPress={() => deleteProduct(product.id)}>
+                  <Text style={styles.deleteText}>Löschen</Text>
+                </Pressable>
+              </View>
+
+              {product.imageUris.length > 0 ? (
+                <View style={styles.compactImageRow}>
+                  <Image
+                    source={{ uri: product.imageUris[0] }}
+                    style={styles.compactImage}
+                  />
+                  {product.imageUris.length > 1 ? (
+                    <Text style={styles.imageCountText}>
+                      +{product.imageUris.length - 1} weitere
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+
+              <View style={styles.compactInfoRow}>
+                <Text style={styles.priceText}>
+                  VK:{" "}
+                  {typeof product.sellPrice === "number"
+                    ? `${product.sellPrice.toFixed(2)} ${product.currency}`
+                    : "-"}
+                </Text>
+                <Text style={styles.priceText}>
+                  EK:{" "}
+                  {typeof product.buyPrice === "number"
+                    ? `${product.buyPrice.toFixed(2)} ${product.currency}`
+                    : "-"}
                 </Text>
               </View>
 
-              <Pressable onPress={() => deleteProduct(product.id)}>
-                <Text style={styles.deleteText}>Löschen</Text>
+              {product.labels.length > 0 ? (
+                <View style={styles.compactLabels}>
+                  {product.labels.slice(0, 3).map((label) => (
+                    <View key={label} style={styles.compactLabelPill}>
+                      <Text style={styles.compactLabelText}>{label}</Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+
+              <Pressable
+                style={styles.detailButton}
+                onPress={() => toggleProductExpanded(product.id)}
+              >
+                <Text style={styles.detailButtonText}>
+                  {isExpanded ? "Details ausblenden" : "Details anzeigen"}
+                </Text>
               </Pressable>
-            </View>
 
-            {product.description ? (
-              <Text style={styles.description}>{product.description}</Text>
-            ) : null}
+              {isExpanded ? (
+                <View style={styles.detailsBox}>
+                  {editingProductId === product.id ? (
+                    <View style={styles.editBox}>
+                      <Text style={styles.smallLabel}>Produkt bearbeiten</Text>
 
-            <View style={styles.priceRow}>
-              <Text style={styles.priceText}>
-                VK:{" "}
-                {typeof product.sellPrice === "number"
-                  ? `${product.sellPrice.toFixed(2)} ${product.currency}`
-                  : "-"}
-              </Text>
-              <Text style={styles.priceText}>
-                EK:{" "}
-                {typeof product.buyPrice === "number"
-                  ? `${product.buyPrice.toFixed(2)} ${product.currency}`
-                  : "-"}
-              </Text>
-            </View>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Produktname"
+                        placeholderTextColor="#64748b"
+                        value={editForm.title}
+                        onChangeText={(title) => setEditForm({ ...editForm, title })}
+                      />
 
-            <Text style={styles.smallLabel}>Status ändern</Text>
-            <View style={styles.pillWrap}>
-              {(Object.keys(statusLabels) as ProductStatus[]).map((status) => (
-                <Pressable
-                  key={status}
-                  style={[
-                    styles.pill,
-                    product.status === status && styles.pillActive,
-                  ]}
-                  onPress={() => updateStatus(product.id, status)}
-                >
-                  <Text
-                    style={[
-                      styles.pillText,
-                      product.status === status && styles.pillTextActive,
-                    ]}
-                  >
-                    {statusLabels[status]}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Kategorie"
+                        placeholderTextColor="#64748b"
+                        value={editForm.category}
+                        onChangeText={(category) => setEditForm({ ...editForm, category })}
+                      />
 
-            <Text style={styles.smallLabel}>Labels</Text>
-            <View style={styles.pillWrap}>
-              {defaultLabels.map((label) => {
-                const active = product.labels.includes(label);
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Beschreibung"
+                        placeholderTextColor="#64748b"
+                        value={editForm.description}
+                        onChangeText={(description) =>
+                          setEditForm({ ...editForm, description })
+                        }
+                      />
 
-                return (
-                  <Pressable
-                    key={label}
-                    style={[styles.labelPill, active && styles.labelPillActive]}
-                    onPress={() => toggleLabel(product.id, label)}
-                  >
-                    <Text
-                      style={[
-                        styles.labelPillText,
-                        active && styles.labelPillTextActive,
-                      ]}
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Quelle / Link"
+                        placeholderTextColor="#64748b"
+                        value={editForm.sourceUrl}
+                        onChangeText={(sourceUrl) => setEditForm({ ...editForm, sourceUrl })}
+                        autoCapitalize="none"
+                      />
+
+                      <View style={styles.row}>
+                        <TextInput
+                          style={[styles.input, styles.flex]}
+                          placeholder="VK"
+                          placeholderTextColor="#64748b"
+                          value={editForm.sellPrice}
+                          onChangeText={(sellPrice) => setEditForm({ ...editForm, sellPrice })}
+                          keyboardType="decimal-pad"
+                        />
+
+                        <TextInput
+                          style={[styles.input, styles.flex]}
+                          placeholder="EK"
+                          placeholderTextColor="#64748b"
+                          value={editForm.buyPrice}
+                          onChangeText={(buyPrice) => setEditForm({ ...editForm, buyPrice })}
+                          keyboardType="decimal-pad"
+                        />
+
+                        <TextInput
+                          style={[styles.input, styles.currencyInput]}
+                          placeholder="EUR"
+                          placeholderTextColor="#64748b"
+                          value={editForm.currency}
+                          onChangeText={(currency) =>
+                            setEditForm({ ...editForm, currency: currency.toUpperCase() })
+                          }
+                          autoCapitalize="characters"
+                        />
+                      </View>
+
+                      <View style={styles.editActions}>
+                        <Pressable
+                          style={styles.secondaryButton}
+                          onPress={() => saveEditedProduct(product.id)}
+                        >
+                          <Text style={styles.secondaryButtonText}>Änderungen speichern</Text>
+                        </Pressable>
+
+                        <Pressable style={styles.cancelButton} onPress={cancelEditingProduct}>
+                          <Text style={styles.cancelButtonText}>Abbrechen</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : (
+                    <Pressable
+                      style={styles.secondaryButton}
+                      onPress={() => startEditingProduct(product)}
                     >
-                      {label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                      <Text style={styles.secondaryButtonText}>Produkt bearbeiten</Text>
+                    </Pressable>
+                  )}
+                  {product.imageUris.length > 0 ? (
+                    <View style={styles.imageGrid}>
+                      {product.imageUris.map((imageUri) => (
+                        <Image
+                          key={imageUri}
+                          source={{ uri: imageUri }}
+                          style={styles.gridImage}
+                        />
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {product.description ? (
+                    <Text style={styles.description}>{product.description}</Text>
+                  ) : null}
+
+                  {product.sourceUrl ? (
+                    <Text style={styles.sourceText}>Quelle: {product.sourceUrl}</Text>
+                  ) : null}
+
+                  <Text style={styles.smallLabel}>Status ändern</Text>
+                  <View style={styles.pillWrap}>
+                    {(Object.keys(statusLabels) as ProductStatus[]).map((status) => (
+                      <Pressable
+                        key={status}
+                        style={[
+                          styles.pill,
+                          product.status === status && styles.pillActive,
+                        ]}
+                        onPress={() => updateStatus(product.id, status)}
+                      >
+                        <Text
+                          style={[
+                            styles.pillText,
+                            product.status === status && styles.pillTextActive,
+                          ]}
+                        >
+                          {statusLabels[status]}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+
+                  <Text style={styles.smallLabel}>Labels</Text>
+                  <View style={styles.pillWrap}>
+                    {allLabels.map((label) => {
+                      const active = product.labels.includes(label);
+
+                      return (
+                        <Pressable
+                          key={label}
+                          style={[styles.labelPill, active && styles.labelPillActive]}
+                          onPress={() => toggleLabel(product.id, label)}
+                        >
+                          <Text
+                            style={[
+                              styles.labelPillText,
+                              active && styles.labelPillTextActive,
+                            ]}
+                          >
+                            {label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
             </View>
-          </View>
-        ))
+          );
+        })
       )}
     </ScrollView>
   );
@@ -859,6 +1386,28 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#334155",
   },
+  labelManageItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    backgroundColor: "#0f172a",
+    borderWidth: 1,
+    borderColor: "#334155",
+  },
+  labelManageText: {
+    color: "#cbd5e1",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  labelDeleteText: {
+    color: "#fca5a5",
+    fontSize: 18,
+    fontWeight: "900",
+    lineHeight: 18,
+  },
   labelPillActive: {
     backgroundColor: "#e0f2fe",
     borderColor: "#e0f2fe",
@@ -871,4 +1420,103 @@ const styles = StyleSheet.create({
   labelPillTextActive: {
     color: "#0f172a",
   },
+  secondaryButton: {
+    backgroundColor: "#334155",
+    borderRadius: 16,
+    paddingVertical: 15,
+    alignItems: "center",
+    marginTop: 4,
+  },
+  secondaryButtonText: {
+    color: "white",
+    fontSize: 16,
+    fontWeight: "800",
+  },
+  detailButton: {
+    backgroundColor: "#0f172a",
+    borderRadius: 14,
+    paddingVertical: 11,
+    alignItems: "center",
+    marginTop: 14,
+  },
+  detailButtonText: {
+    color: "#cbd5e1",
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  detailsBox: {
+    marginTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: "#334155",
+    paddingTop: 14,
+  },
+  compactImageRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 12,
+  },
+  compactImage: {
+    width: 72,
+    height: 72,
+    borderRadius: 14,
+    backgroundColor: "#0f172a",
+  },
+  imageCountText: {
+    color: "#94a3b8",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  compactInfoRow: {
+    flexDirection: "row",
+    gap: 12,
+    marginTop: 12,
+  },
+  compactLabels: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 12,
+  },
+  compactLabelPill: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    backgroundColor: "#0f172a",
+    borderWidth: 1,
+    borderColor: "#334155",
+  },
+  compactLabelText: {
+    color: "#cbd5e1",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  sourceText: {
+    color: "#94a3b8",
+    fontSize: 13,
+    lineHeight: 20,
+    marginTop: 12,
+  },
+  editBox: {
+  backgroundColor: "#0f172a",
+  borderRadius: 18,
+  padding: 14,
+  marginBottom: 14,
+},
+editActions: {
+  gap: 10,
+},
+cancelButton: {
+  backgroundColor: "#1e293b",
+  borderRadius: 16,
+  paddingVertical: 15,
+  alignItems: "center",
+  borderWidth: 1,
+  borderColor: "#334155",
+},
+cancelButtonText: {
+  color: "#cbd5e1",
+  fontSize: 16,
+  fontWeight: "800",
+},
 });

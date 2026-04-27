@@ -11,7 +11,7 @@ export type Product = {
 
   title: string;
   description?: string;
-  category?: string;
+  category?: string;    
   sourceUrl?: string;
 
   imageUris: string[];
