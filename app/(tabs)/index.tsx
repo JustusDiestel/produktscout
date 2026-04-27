@@ -1,5 +1,7 @@
 import type { Product, ProductGroup, ProductStatus } from "@/types/product";
+import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
+import * as Sharing from "expo-sharing";
 import * as SQLite from "expo-sqlite";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -45,6 +47,54 @@ function createInviteCode() {
   return `LOCAL-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 }
 
+function escapeCsvValue(value: string | number | undefined | null) {
+  if (value === undefined || value === null) return "";
+
+  const stringValue = String(value);
+
+  if (
+    stringValue.includes(",") ||
+    stringValue.includes("\n") ||
+    stringValue.includes('"')
+  ) {
+    return `"${stringValue.replace(/"/g, '""')}"`;
+  }
+
+  return stringValue;
+}
+
+function buildProductsCsv(productsToExport: Product[]) {
+  const headers = [
+    "Titel",
+    "Kategorie",
+    "Beschreibung",
+    "Quelle",
+    "VK",
+    "EK",
+    "Währung",
+    "Status",
+    "Labels",
+    "Erstellt am",
+  ];
+
+  const rows = productsToExport.map((product) => [
+    product.title,
+    product.category ?? "",
+    product.description ?? "",
+    product.sourceUrl ?? "",
+    typeof product.sellPrice === "number" ? product.sellPrice : "",
+    typeof product.buyPrice === "number" ? product.buyPrice : "",
+    product.currency,
+    product.status,
+    product.labels.join(" | "),
+    product.createdAt,
+  ]);
+
+  return [headers, ...rows]
+    .map((row) => row.map(escapeCsvValue).join(","))
+    .join("\n");
+}
+
 export default function HomeScreen() {
   const [products, setProducts] = useState<Product[]>([]);
   const [currentGroup, setCurrentGroup] = useState<ProductGroup | null>(null);
@@ -56,6 +106,7 @@ export default function HomeScreen() {
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<ProductStatus | "ALL">("ALL");
+  const [labelFilter, setLabelFilter] = useState<string | "ALL">("ALL");
 
   const [form, setForm] = useState({
   title: "",
@@ -156,6 +207,8 @@ export default function HomeScreen() {
     return products.filter((product) => {
       const matchesStatus =
         statusFilter === "ALL" ? true : product.status === statusFilter;
+      const matchesLabel =
+        labelFilter === "ALL" ? true : product.labels.includes(labelFilter);
 
       const searchableText = [
         product.title,
@@ -170,9 +223,9 @@ export default function HomeScreen() {
         ? searchableText.includes(normalizedSearchQuery)
         : true;
 
-      return matchesStatus && matchesSearch;
+      return matchesStatus && matchesSearch && matchesLabel;
     });
-  }, [products, searchQuery, statusFilter]);
+  }, [products, searchQuery, statusFilter, labelFilter]);
 
   function ensureDefaultGroup() {
     const existingGroups = loadGroupsFromDatabase();
@@ -728,6 +781,40 @@ export default function HomeScreen() {
     );
   }
 
+  async function exportFilteredProducts() {
+    if (filteredProducts.length === 0) {
+      alert("Es gibt keine Produkte zum Exportieren.");
+      return;
+    }
+
+    try {
+      const csvContent = buildProductsCsv(filteredProducts);
+      const fileName = `produktscout-export-${new Date()
+        .toISOString()
+        .slice(0, 10)}.csv`;
+
+      const fileUri = `${FileSystem.documentDirectory}${fileName}`;
+
+      await FileSystem.writeAsStringAsync(fileUri, csvContent);
+
+      const isSharingAvailable = await Sharing.isAvailableAsync();
+
+      if (!isSharingAvailable) {
+        alert(`Export erstellt: ${fileUri}`);
+        return;
+      }
+
+      await Sharing.shareAsync(fileUri, {
+        mimeType: "text/csv",
+        dialogTitle: "Produkte exportieren",
+        UTI: "public.comma-separated-values-text",
+      });
+    } catch (error) {
+      console.error("Export fehlgeschlagen:", error);
+      alert("Export fehlgeschlagen. Siehe Terminal-Konsole.");
+    }
+  }
+
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.container}>
       <Text style={styles.title}>ProduktScout</Text>
@@ -1008,6 +1095,46 @@ export default function HomeScreen() {
             </Pressable>
           ))}
         </View>
+
+        <Text style={styles.smallLabel}>Label</Text>
+        <View style={styles.pillWrap}>
+          <Pressable
+            style={[styles.pill, labelFilter === "ALL" && styles.pillActive]}
+            onPress={() => setLabelFilter("ALL")}
+          >
+            <Text
+              style={[
+                styles.pillText,
+                labelFilter === "ALL" && styles.pillTextActive,
+              ]}
+            >
+              Alle Labels
+            </Text>
+          </Pressable>
+
+          {allLabels.map((label) => (
+            <Pressable
+              key={label}
+              style={[styles.pill, labelFilter === label && styles.pillActive]}
+              onPress={() => setLabelFilter(label)}
+            >
+              <Text
+                style={[
+                  styles.pillText,
+                  labelFilter === label && styles.pillTextActive,
+                ]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <Pressable style={styles.exportButton} onPress={exportFilteredProducts}>
+          <Text style={styles.exportButtonText}>
+            Gefilterte Produkte exportieren
+          </Text>
+        </Pressable>
       </View>
 
       <View style={styles.listHeader}>
@@ -1592,6 +1719,18 @@ const styles = StyleSheet.create({
   },
   secondaryButtonText: {
     color: "white",
+    fontSize: 16,
+    fontWeight: "800",
+  },
+  exportButton: {
+    marginTop: 16,
+    backgroundColor: "#e0f2fe",
+    borderRadius: 16,
+    paddingVertical: 15,
+    alignItems: "center",
+  },
+  exportButtonText: {
+    color: "#0f172a",
     fontSize: 16,
     fontWeight: "800",
   },
